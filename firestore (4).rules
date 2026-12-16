@@ -1,0 +1,48 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function topic(t) { return t.matches('^(mixed|add|sub|mul|div|percent|square|sqrt|cube|cbrt|bodmas|series|missing|fraction|decimal|ratio|mental)$'); }
+    function difficulty(d) { return d.matches('^(easy|medium|hard)$'); }
+    function validScore() {
+      return request.resource.data.keys().hasAll(['alias','score']) && request.resource.data.keys().hasOnly(['alias','score'])
+        && request.resource.data.alias is string && request.resource.data.alias.matches('^Player-[A-Za-z0-9]{8}$')
+        && request.resource.data.score is int && request.resource.data.score > 0 && request.resource.data.score <= 4000;
+    }
+    function owner(id) { return signed() && request.auth.uid == id; }
+    match /leaderboards/{category}/scores/{playerId} {
+      allow get: if owner(playerId);
+      allow list: if request.query.limit != null && request.query.limit <= 100;
+      allow create: if owner(playerId) && validScore() && category.matches('^(easy|medium|hard)_(mixed|add|sub|mul|div)$') && request.resource.data.score <= 3300;
+      allow update: if owner(playerId) && validScore() && category.matches('^(easy|medium|hard)_(mixed|add|sub|mul|div)$') && request.resource.data.score <= 3300 && request.resource.data.score > resource.data.score && request.resource.data.alias == resource.data.alias;
+      allow delete: if owner(playerId);
+    }
+    match /proBoards/{board}/scores/{playerId} {
+      function validBoard() { return board.matches('^(easy|medium|hard)_(mixed|add|sub|mul|div|percent|square|sqrt|cube|cbrt|bodmas|series|missing|fraction|decimal|ratio|mental)_(all|[0-9]{8})_(ALL|[A-Z]{2})$'); }
+      allow get: if owner(playerId);
+      allow list: if validBoard() && request.query.limit != null && request.query.limit <= 100;
+      allow create: if owner(playerId) && validBoard() && validScore();
+      allow update: if owner(playerId) && validBoard() && validScore() && request.resource.data.score > resource.data.score && request.resource.data.alias == resource.data.alias;
+      allow delete: if owner(playerId);
+    }
+    match /friendRooms/{code} {
+      function validCode() { return code.matches('^[a-f0-9]{24}$'); }
+      function d() { return request.resource.data; }
+      function old() { return resource.data; }
+      function only(keys) { return d().diff(old()).affectedKeys().hasOnly(keys); }
+      function boundedScore(s) { return s is int && s >= 0 && s <= 4000; }
+      allow get: if signed() && validCode();
+      allow list: if false;
+      allow create: if signed() && validCode() && d().keys().hasAll(['host','guest','level','mode','start','hostScore','guestScore']) && d().keys().hasOnly(['host','guest','level','mode','start','hostScore','guestScore']) && d().host == request.auth.uid && d().guest == '' && difficulty(d().level) && topic(d().mode) && d().start == 0 && d().hostScore == -1 && d().guestScore == -1;
+      allow update: if signed() && validCode() && (
+        (old().guest == '' && old().start == 0 && request.auth.uid != old().host && only(['guest']) && d().guest == request.auth.uid) ||
+        (request.auth.uid == old().host && old().guest != '' && old().start == 0 && only(['start']) && d().start is int && d().start >= request.time.toMillis() && d().start <= request.time.toMillis() + 15000) ||
+        (old().start > 0 && request.time.toMillis() >= old().start && request.time.toMillis() <= old().start + 180000 && (
+          (request.auth.uid == old().host && old().hostScore == -1 && only(['hostScore']) && boundedScore(d().hostScore)) ||
+          (request.auth.uid == old().guest && old().guestScore == -1 && only(['guestScore']) && boundedScore(d().guestScore))
+        ))
+      );
+      allow delete: if false;
+    }
+  }
+}
